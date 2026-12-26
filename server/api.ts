@@ -125,19 +125,55 @@ export function createPrimusApiHandler(options: PrimusApiHandlerOptions = {}): P
     });
   }
 
-  async function attestCryptoCompare(coin: Coin): Promise<AttestOutcome> {
-    const sym = coin.symbol.toUpperCase();
-    const fallbackUrl = `https://min-api.cryptocompare.com/data/pricemultifull?fsyms=${encodeURIComponent(sym)}&tsyms=USD`;
+const PAPRIKA_IDS: Record<string, string> = {
+  bitcoin: "btc-bitcoin",
+  ethereum: "eth-ethereum",
+  solana: "sol-solana",
+  cardano: "ada-cardano",
+  dogecoin: "doge-dogecoin",
+  chainlink: "link-chainlink",
+  ripple: "xrp-xrp",
+  litecoin: "ltc-litecoin",
+  polkadot: "dot-polkadot",
+  "avalanche-2": "avax-avalanche",
+};
+
+function parseUpdatedAt(raw: unknown, fallbackMs: number): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
+  if (typeof raw === "string") {
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) return num;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && ms > 0) return Math.floor(ms / 1000);
+  }
+  return Math.floor(fallbackMs / 1000);
+}
+
+  async function attestCoinPaprika(coin: Coin): Promise<AttestOutcome> {
+    const paprikaId = PAPRIKA_IDS[coin.id] ?? `${coin.symbol.toLowerCase()}-${coin.id}`;
+    const fallbackUrl = `https://api.coinpaprika.com/v1/tickers/${encodeURIComponent(paprikaId)}`;
     return primus.attest({
       request: { url: fallbackUrl, method: "GET", headers: { accept: "application/json" } },
       resolves: [
-        { keyName: "usd", parseType: "json", parsePath: `$.RAW.${sym}.USD.PRICE` },
-        { keyName: "change24h", parseType: "json", parsePath: `$.RAW.${sym}.USD.CHANGEPCT24HOUR` },
-        { keyName: "updatedAt", parseType: "json", parsePath: `$.RAW.${sym}.USD.LASTUPDATE` },
+        { keyName: "usd", parseType: "json", parsePath: "$.quotes.USD.price" },
+        { keyName: "change24h", parseType: "json", parsePath: "$.quotes.USD.percent_change_24h" },
+        { keyName: "updatedAt", parseType: "json", parsePath: "$.last_updated" },
       ],
       conditions: [[{ field: "usd", op: ">", value: "0" }]],
       recipient: "0x00000000000000000000000000000000000000aa",
-      additionParams: { app: "ticker", purpose: "spot-price-fallback", coin: coin.id },
+      additionParams: { app: "ticker", purpose: "spot-price-paprika", coin: coin.id },
+    });
+  }
+
+  async function attestCoinbase(coin: Coin): Promise<AttestOutcome> {
+    const sym = coin.symbol.toUpperCase();
+    const fallbackUrl = `https://api.coinbase.com/v2/prices/${encodeURIComponent(sym)}-USD/spot`;
+    return primus.attest({
+      request: { url: fallbackUrl, method: "GET", headers: { accept: "application/json" } },
+      resolves: [{ keyName: "usd", parseType: "json", parsePath: "$.data.amount" }],
+      conditions: [[{ field: "usd", op: ">", value: "0" }]],
+      recipient: "0x00000000000000000000000000000000000000aa",
+      additionParams: { app: "ticker", purpose: "spot-price-coinbase", coin: coin.id },
     });
   }
 
@@ -151,7 +187,11 @@ export function createPrimusApiHandler(options: PrimusApiHandlerOptions = {}): P
     } catch (error) {
       if (cached) return cached.payload;
       if (!options.priceUrl) {
-        outcome = await attestCryptoCompare(coin);
+        try {
+          outcome = await attestCoinPaprika(coin);
+        } catch {
+          outcome = await attestCoinbase(coin);
+        }
       } else {
         throw error;
       }
@@ -171,7 +211,7 @@ export function createPrimusApiHandler(options: PrimusApiHandlerOptions = {}): P
       quote: {
         usd: Number(parsed.usd ?? 0),
         change24h: Number(parsed.change24h ?? 0),
-        updatedAt: Number(parsed.updatedAt ?? 0),
+        updatedAt: parseUpdatedAt(parsed.updatedAt, now()),
       },
       attestation: outcome.attestation,
       verification: outcome.verification,
