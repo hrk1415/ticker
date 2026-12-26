@@ -57,7 +57,8 @@ export function start(): Server {
     serveFile(res, file);
   });
 
-  server.listen(PORT, "127.0.0.1", () => {
+  const host = process.env.HOST ?? "0.0.0.0";
+  server.listen(PORT, host, () => {
     // eslint-disable-next-line no-console
     console.log(`Ticker is listening on http://localhost:${PORT}`);
     // eslint-disable-next-line no-console
