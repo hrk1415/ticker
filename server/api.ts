@@ -111,11 +111,8 @@ export function createPrimusApiHandler(options: PrimusApiHandlerOptions = {}): P
   const ttlMs = options.ttlMs ?? CACHE_TTL_MS;
   const cache = new Map<string, { expiresAt: number; payload: PricePayload }>();
 
-  async function buildPrice(coin: Coin, fresh: boolean): Promise<PricePayload> {
-    const cached = cache.get(coin.id);
-    if (!fresh && cached && cached.expiresAt > now()) return cached.payload;
-
-    const outcome: AttestOutcome = await primus.attest({
+  async function attestCoinGecko(coin: Coin): Promise<AttestOutcome> {
+    return primus.attest({
       request: { url: priceUrl(coin), method: "GET", headers: { accept: "application/json" } },
       resolves: [
         { keyName: "usd", parseType: "json", parsePath: `$.${coin.id}.usd` },
@@ -126,6 +123,39 @@ export function createPrimusApiHandler(options: PrimusApiHandlerOptions = {}): P
       recipient: "0x00000000000000000000000000000000000000aa",
       additionParams: { app: "ticker", purpose: "spot-price", coin: coin.id },
     });
+  }
+
+  async function attestCryptoCompare(coin: Coin): Promise<AttestOutcome> {
+    const sym = coin.symbol.toUpperCase();
+    const fallbackUrl = `https://min-api.cryptocompare.com/data/pricemultifull?fsyms=${encodeURIComponent(sym)}&tsyms=USD`;
+    return primus.attest({
+      request: { url: fallbackUrl, method: "GET", headers: { accept: "application/json" } },
+      resolves: [
+        { keyName: "usd", parseType: "json", parsePath: `$.RAW.${sym}.USD.PRICE` },
+        { keyName: "change24h", parseType: "json", parsePath: `$.RAW.${sym}.USD.CHANGEPCT24HOUR` },
+        { keyName: "updatedAt", parseType: "json", parsePath: `$.RAW.${sym}.USD.LASTUPDATE` },
+      ],
+      conditions: [[{ field: "usd", op: ">", value: "0" }]],
+      recipient: "0x00000000000000000000000000000000000000aa",
+      additionParams: { app: "ticker", purpose: "spot-price-fallback", coin: coin.id },
+    });
+  }
+
+  async function buildPrice(coin: Coin, fresh: boolean): Promise<PricePayload> {
+    const cached = cache.get(coin.id);
+    if (!fresh && cached && cached.expiresAt > now()) return cached.payload;
+
+    let outcome: AttestOutcome;
+    try {
+      outcome = await attestCoinGecko(coin);
+    } catch (error) {
+      if (cached) return cached.payload;
+      if (!options.priceUrl) {
+        outcome = await attestCryptoCompare(coin);
+      } else {
+        throw error;
+      }
+    }
 
     const parsed = (() => {
       try {
