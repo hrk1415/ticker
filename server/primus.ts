@@ -221,7 +221,7 @@ function valuesEqual(actual: string, expected: string): boolean {
 
 function checkCondition(value: unknown, op: string, expected: string): boolean {
   const normalized = op.trim().toUpperCase();
-  if (normalized === "" || normalized === "REVEAL") return true;
+  if (normalized === "" || normalized === "REVEAL" || normalized.startsWith("REVEAL_")) return true;
   if (value === undefined || value === null) return false;
   const actual = typeof value === "object" ? JSON.stringify(value) : String(value);
   switch (normalized) {
@@ -251,10 +251,26 @@ function checkCondition(value: unknown, op: string, expected: string): boolean {
   }
 }
 
+function lookupConditionValue(
+  data: Record<string, unknown>,
+  field: string,
+  pathToKey: Map<string, string>,
+): unknown {
+  if (Object.prototype.hasOwnProperty.call(data, field)) {
+    return data[field];
+  }
+  const mappedKey = pathToKey.get(field.trim());
+  if (mappedKey !== undefined && Object.prototype.hasOwnProperty.call(data, mappedKey)) {
+    return data[mappedKey];
+  }
+  return readJsonPath(data, field);
+}
+
 /** Check every condition against the revealed data fields. */
 export function evaluateConditions(
   data: Record<string, unknown>,
   conditions: AttestConditions | string | null | undefined,
+  resolves?: PrimusResponseResolve[],
 ): { ok: boolean; problems: string[] } {
   let groups = conditions;
   if (typeof groups === "string") {
@@ -268,10 +284,17 @@ export function evaluateConditions(
     if (normalized === null) return { ok: false, problems: ["attConditions has an unsupported shape"] };
     groups = normalized;
   }
+  const pathToKey = new Map<string, string>();
+  for (const resolve of resolves ?? []) {
+    if (resolve.parsePath && resolve.keyName) {
+      pathToKey.set(resolve.parsePath.trim(), resolve.keyName);
+    }
+  }
   const problems: string[] = [];
   for (const group of groups ?? []) {
     for (const item of group) {
-      if (!checkCondition(data[item.field], item.op, item.value)) {
+      const value = lookupConditionValue(data, item.field, pathToKey);
+      if (!checkCondition(value, item.op, item.value)) {
         problems.push(
           `Condition not met: ${item.field} ${item.op || "reveal"} ${JSON.stringify(item.value)}`,
         );
@@ -420,7 +443,7 @@ export function verifyPrimusAttestation(
     if (!isRecord(data)) {
       problems.push("data is not a JSON object");
     } else {
-      const evaluated = evaluateConditions(data, attestation.attConditions);
+      const evaluated = evaluateConditions(data, attestation.attConditions, attestation.reponseResolve);
       checks.conditions = evaluated.ok;
       problems.push(...evaluated.problems);
     }
